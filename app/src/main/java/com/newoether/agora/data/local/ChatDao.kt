@@ -37,13 +37,16 @@ interface ChatDao :
     ChatProviderContextDao,
     ChatSearchDao,
     ChatMediaReferencesDao,
+    ChatTodoDao,
+    ChatSubagentDao,
+    ChatProviderRenameDao,
     NewChatPersistDao {
-    // Task executions always remain in their owning Task's History.
-    @Query("SELECT id, title, systemPromptId, modelId, taskId, origin, graduated, hasUnreadGeneration, isPinned, selectedBranchesJson FROM conversations WHERE taskId IS NULL ORDER BY lastUpdated DESC")
+    // Navigation never reads branch payloads; selected-owner observation owns them.
+    @Query("SELECT id, title, systemPromptId, modelId, taskId, origin, graduated, hasUnreadGeneration, isPinned, NULL AS selectedBranchesJson, parentConversationId FROM conversations WHERE taskId IS NULL AND parentConversationId IS NULL ORDER BY lastUpdated DESC")
     fun getAllConversations(): Flow<List<ChatConversation>>
-    @Query("SELECT id, title, hasUnreadGeneration, isPinned FROM conversations WHERE taskId IS NULL ORDER BY isPinned DESC, lastUpdated DESC, id LIMIT :limit")
+    @Query("SELECT id, title, hasUnreadGeneration, isPinned FROM conversations WHERE taskId IS NULL AND parentConversationId IS NULL ORDER BY isPinned DESC, lastUpdated DESC, id LIMIT :limit")
     fun observeDrawerConversations(limit: Int): Flow<List<DrawerConversationRow>>
-    @Query("SELECT id, title, hasUnreadGeneration, isPinned FROM conversations WHERE taskId IS NULL AND id IN (:ids)")
+    @Query("SELECT id, title, hasUnreadGeneration, isPinned FROM conversations WHERE taskId IS NULL AND parentConversationId IS NULL AND id IN (:ids)")
     suspend fun getDrawerConversations(ids: List<String>): List<DrawerConversationRow>
 
     @Query("SELECT * FROM conversations WHERE taskId = :taskId ORDER BY lastUpdated DESC")
@@ -674,6 +677,9 @@ interface ChatDao :
     @Query("SELECT * FROM messages WHERE id IN (:ids)")
     suspend fun getMessagesByIds(ids: List<String>): List<MessageEntity>
 
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND id IN (:ids)")
+    fun observeMessagesByIds(conversationId: String, ids: List<String>): Flow<List<MessageEntity>>
+
     @Query("UPDATE conversations SET draftText = :text, draftAttachments = :attachments, dataChangedAt = :at WHERE id = :id")
     suspend fun updateDraft(id: String, text: String, attachments: String?, at: Long)
 
@@ -734,66 +740,5 @@ interface ChatDao :
         replaceConversationModelReferences(oldModelId, newModelId, System.currentTimeMillis())
         replaceNewChatModelReference(oldModelId, newModelId)
         replaceTaskModelReferences(oldModelId, newModelId)
-    }
-
-    @Query(
-        """
-        UPDATE conversations
-        SET modelId = :newProvider || substr(modelId, length(:oldProvider) + 1),
-            dataChangedAt = MAX(dataChangedAt + 1, :at)
-        WHERE substr(modelId, 1, length(:oldProvider) + 1) = :oldProvider || ':'
-        """
-    )
-    suspend fun renameConversationProviderModelReferences(
-        oldProvider: String,
-        newProvider: String,
-        at: Long,
-    ): Int
-    /** Marks conversations whose messages name [oldProvider] before those names are rewritten. */
-    @Query(
-        """
-        UPDATE conversations
-        SET dataChangedAt = MAX(dataChangedAt + 1, :at)
-        WHERE id IN (
-            SELECT conversationId FROM messages
-            WHERE substr(modelName, 1, length(:oldProvider) + 1) = :oldProvider || ':'
-        )
-        """
-    )
-    suspend fun touchConversationsWithMessageProvider(oldProvider: String, at: Long): Int
-
-    @Query(
-        """
-        UPDATE new_chat_persist
-        SET modelId = :newProvider || substr(modelId, length(:oldProvider) + 1)
-        WHERE id = 0
-          AND substr(modelId, 1, length(:oldProvider) + 1) = :oldProvider || ':'
-        """
-    )
-    suspend fun renameNewChatProviderModelReference(
-        oldProvider: String,
-        newProvider: String,
-    ): Int
-
-    @Query(
-        """
-        UPDATE messages
-        SET modelName = :newProvider || substr(modelName, length(:oldProvider) + 1)
-        WHERE substr(modelName, 1, length(:oldProvider) + 1) = :oldProvider || ':'
-        """
-    )
-    suspend fun renameMessageProviderModelReferences(
-        oldProvider: String,
-        newProvider: String,
-    ): Int
-
-    @Transaction
-    suspend fun renameConfiguredProviderModelReferences(oldProvider: String, newProvider: String) {
-        val at = System.currentTimeMillis()
-        renameConversationProviderModelReferences(oldProvider, newProvider, at)
-        renameNewChatProviderModelReference(oldProvider, newProvider)
-        renameTaskProviderModelReferences(oldProvider, newProvider)
-        touchConversationsWithMessageProvider(oldProvider, at)
-        renameMessageProviderModelReferences(oldProvider, newProvider)
     }
 }
